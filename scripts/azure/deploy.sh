@@ -18,6 +18,7 @@ Usage: $0 -g <resource-group> -l <region> -e <alert-email> -i <your-public-ip>
           [--compute vm|databricks  (default vm: Spark runs on the VM, no Databricks)]
           [--vm-size <VM size, default Standard_B4s_v2 (vm) / Standard_B2ms (databricks)>]
           [--node-type <Databricks 4-vCPU node, default Standard_D4ds_v5>]
+          [--synapse-location <region for Synapse, default: same as -l>]
 Check which sizes your region offers:  bash scripts/azure/check-sizes.sh <region>
 Your public IP: open https://api.ipify.org on your own computer.
 USAGE
@@ -25,7 +26,7 @@ USAGE
 }
 
 RG=""; LOCATION=""; EMAIL=""; MY_IP=""; BUDGET=40; PREFIX=iotrail
-VM_SIZE=""; NODE_TYPE=Standard_D4ds_v5; COMPUTE=vm
+VM_SIZE=""; NODE_TYPE=Standard_D4ds_v5; COMPUTE=vm; SYNAPSE_LOCATION=""
 PROJECT_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BRANCH="$(git -C "$PROJECT_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
 REPO_URL="$(git -C "$PROJECT_ROOT" config --get remote.origin.url 2>/dev/null || true)"
@@ -42,6 +43,7 @@ while [ $# -gt 0 ]; do
     --vm-size) VM_SIZE="$2"; shift 2 ;;
     --node-type) NODE_TYPE="$2"; shift 2 ;;
     --compute) COMPUTE="$2"; shift 2 ;;
+    --synapse-location) SYNAPSE_LOCATION="$2"; shift 2 ;;
     *) usage ;;
   esac
 done
@@ -109,6 +111,7 @@ PARAMS=(
   vmSize="$VM_SIZE"
   deployDatabricks="$DEPLOY_DATABRICKS"
   enableAutoShutdown="$AUTO_SHUTDOWN"
+  synapseLocation="${SYNAPSE_LOCATION:-$LOCATION}"
 )
 
 step "Validating the Bicep template"

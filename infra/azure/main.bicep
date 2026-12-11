@@ -51,6 +51,9 @@ param vmAutoShutdownTime string = '2300'
 @description('Windows time zone ID for the shutdown time.')
 param vmAutoShutdownTimeZone string = 'Egypt Standard Time'
 
+@description('Region for the Synapse workspace (some subscriptions allow Synapse only in certain regions). It reads the lake in the main region.')
+param synapseLocation string = location
+
 @description('Synapse SQL administrator login.')
 param synapseSqlAdminLogin string = 'sqladminuser'
 
@@ -302,7 +305,7 @@ resource databricks 'Microsoft.Databricks/workspaces@2024-05-01' = if (deployDat
 // ---------------------------------------------------------------------------
 resource synapse 'Microsoft.Synapse/workspaces@2021-06-01' = {
   name: synapseName
-  location: location
+  location: synapseLocation
   tags: tags
   identity: { type: 'SystemAssigned' }
   properties: {
