@@ -15,12 +15,16 @@ usage() {
 Usage: $0 -g <resource-group> -l <region> -e <alert-email> -i <your-public-ip>
           [-b <monthly-budget, default 40>] [-p <prefix, default iotrail>]
           [--branch <git branch, default: current branch>]
+          [--vm-size <Airflow/Superset VM, default Standard_B2ms>]
+          [--node-type <Databricks 4-vCPU node, default Standard_D4ds_v5>]
+Check which sizes your region offers:  bash scripts/azure/check-sizes.sh <region>
 Your public IP: open https://api.ipify.org on your own computer.
 USAGE
   exit 1
 }
 
 RG=""; LOCATION=""; EMAIL=""; MY_IP=""; BUDGET=40; PREFIX=iotrail
+VM_SIZE=Standard_B2ms; NODE_TYPE=Standard_D4ds_v5
 PROJECT_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BRANCH="$(git -C "$PROJECT_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
 REPO_URL="$(git -C "$PROJECT_ROOT" config --get remote.origin.url 2>/dev/null || true)"
@@ -34,6 +38,8 @@ while [ $# -gt 0 ]; do
     -b) BUDGET="$2"; shift 2 ;;
     -p) PREFIX="$2"; shift 2 ;;
     --branch) BRANCH="$2"; shift 2 ;;
+    --vm-size) VM_SIZE="$2"; shift 2 ;;
+    --node-type) NODE_TYPE="$2"; shift 2 ;;
     *) usage ;;
   esac
 done
@@ -85,6 +91,7 @@ PARAMS=(
   vmSshPublicKey="$SSH_KEY"
   repoUrl="$REPO_URL"
   repoBranch="$BRANCH"
+  vmSize="$VM_SIZE"
 )
 
 step "Validating the Bicep template"
@@ -156,7 +163,8 @@ fi
 
 step "Deploying the Databricks jobs"
 (cd "$PROJECT_ROOT" && databricks bundle deploy -t azure \
-  --var "storage_account=$STORAGE" --var "eventhub_bootstrap=$BOOTSTRAP" --var "secret_scope=$SECRET_SCOPE")
+  --var "storage_account=$STORAGE" --var "eventhub_bootstrap=$BOOTSTRAP" --var "secret_scope=$SECRET_SCOPE" \
+  --var "node_type=$NODE_TYPE")
 
 if ! az keyvault secret show --vault-name "$KV" -n databricks-token -o none 2>/dev/null; then
   step "Creating a Databricks token for Airflow (90 days)"
