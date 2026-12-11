@@ -15,7 +15,8 @@ usage() {
 Usage: $0 -g <resource-group> -l <region> -e <alert-email> -i <your-public-ip>
           [-b <monthly-budget, default 40>] [-p <prefix, default iotrail>]
           [--branch <git branch, default: current branch>]
-          [--vm-size <Airflow/Superset VM, default Standard_B2ms>]
+          [--compute vm|databricks  (default vm: Spark runs on the VM, no Databricks)]
+          [--vm-size <VM size, default Standard_B4s_v2 (vm) / Standard_B2ms (databricks)>]
           [--node-type <Databricks 4-vCPU node, default Standard_D4ds_v5>]
 Check which sizes your region offers:  bash scripts/azure/check-sizes.sh <region>
 Your public IP: open https://api.ipify.org on your own computer.
@@ -24,7 +25,7 @@ USAGE
 }
 
 RG=""; LOCATION=""; EMAIL=""; MY_IP=""; BUDGET=40; PREFIX=iotrail
-VM_SIZE=Standard_B2ms; NODE_TYPE=Standard_D4ds_v5
+VM_SIZE=""; NODE_TYPE=Standard_D4ds_v5; COMPUTE=vm
 PROJECT_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BRANCH="$(git -C "$PROJECT_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
 REPO_URL="$(git -C "$PROJECT_ROOT" config --get remote.origin.url 2>/dev/null || true)"
@@ -40,10 +41,16 @@ while [ $# -gt 0 ]; do
     --branch) BRANCH="$2"; shift 2 ;;
     --vm-size) VM_SIZE="$2"; shift 2 ;;
     --node-type) NODE_TYPE="$2"; shift 2 ;;
+    --compute) COMPUTE="$2"; shift 2 ;;
     *) usage ;;
   esac
 done
 [ -n "$RG" ] && [ -n "$LOCATION" ] && [ -n "$EMAIL" ] && [ -n "$MY_IP" ] || usage
+case "$COMPUTE" in
+  vm) VM_SIZE="${VM_SIZE:-Standard_B4s_v2}"; DEPLOY_DATABRICKS=false; DAG=iot_replay_azure_vm ;;
+  databricks) VM_SIZE="${VM_SIZE:-Standard_B2ms}"; DEPLOY_DATABRICKS=true; DAG=iot_replay_azure ;;
+  *) usage ;;
+esac
 
 SECRET_SCOPE=iot-kv
 DATABRICKS_APP_ID=2ff814a6-3304-4ab8-85cb-cd0e6f879c1d
@@ -92,6 +99,7 @@ PARAMS=(
   repoUrl="$REPO_URL"
   repoBranch="$BRANCH"
   vmSize="$VM_SIZE"
+  deployDatabricks="$DEPLOY_DATABRICKS"
 )
 
 step "Validating the Bicep template"
@@ -107,7 +115,7 @@ KV=$(out keyVaultName); KV_ID=$(out keyVaultResourceId); KV_URI=$(out keyVaultUr
 DATABRICKS_URL=$(out databricksWorkspaceUrl); SYNAPSE=$(out synapseServerlessEndpoint)
 VM=$(out vmName); VM_FQDN=$(out vmFqdn); NSG=$(out vmNsgName)
 
-if [ -z "$DATABRICKS_APP_OBJECT_ID" ]; then
+if [ "$COMPUTE" = databricks ] && [ -z "$DATABRICKS_APP_OBJECT_ID" ]; then
   step "Allowing the Databricks secret scope to read Key Vault"
   DATABRICKS_APP_OBJECT_ID=$(az ad sp show --id "$DATABRICKS_APP_ID" --query id -o tsv)
   az role assignment create --assignee-object-id "$DATABRICKS_APP_OBJECT_ID" \
@@ -130,6 +138,7 @@ set_secret_once synapse-master-key-password "$(random_password)"
 set_secret_once airflow-admin-password "$(random_password)"
 set_secret_once superset-admin-password "$(random_password)"
 
+if [ "$COMPUTE" = databricks ]; then
 step "Installing the Databricks CLI"
 if ! command -v databricks >/dev/null 2>&1; then
   mkdir -p ~/bin
@@ -173,17 +182,19 @@ if ! az keyvault secret show --vault-name "$KV" -n databricks-token -o none 2>/d
   az keyvault secret set --vault-name "$KV" -n databricks-token --value "$TOKEN" -o none
 fi
 
-step "Starting Airflow + Superset on the VM (first build takes 10-15 minutes)"
+fi
+
+step "Starting Airflow + Superset (+ Spark) on the VM (first build takes 10-20 minutes)"
 az vm start -g "$RG" -n "$VM" -o none
 az vm run-command invoke -g "$RG" -n "$VM" --command-id RunShellScript \
   --scripts @"$PROJECT_ROOT/infra/azure/vm/configure.sh" \
-  --parameters "$KV" "$DATABRICKS_URL" "$BOOTSTRAP" "$BRANCH" \
+  --parameters "$KV" "${DATABRICKS_URL:-none}" "$BOOTSTRAP" "$BRANCH" "$STORAGE" \
   --query "value[0].message" -o tsv | tail -n 25
 
 cat > "$STATE_FILE" <<JSON
 {"resourceGroup": "$RG", "keyVault": "$KV", "storageAccount": "$STORAGE",
  "synapseServerless": "$SYNAPSE", "vm": "$VM", "vmFqdn": "$VM_FQDN", "nsg": "$NSG",
- "databricksUrl": "$DATABRICKS_URL", "branch": "$BRANCH"}
+ "databricksUrl": "${DATABRICKS_URL:-none}", "branch": "$BRANCH", "compute": "$COMPUTE"}
 JSON
 
 AIRFLOW_PW=$(az keyvault secret show --vault-name "$KV" -n airflow-admin-password --query value -o tsv)
@@ -192,11 +203,11 @@ step "Done"
 cat <<DONE
 Airflow:    http://$VM_FQDN:8080   user: admin   password: $AIRFLOW_PW
 Superset:   http://$VM_FQDN:8088   user: admin   password: $SUPERSET_PW
-Databricks: $DATABRICKS_URL
+Databricks: ${DATABRICKS_URL:-not used (Spark runs on the VM)}
 (Passwords are also in Key Vault $KV. Only your IP $MY_IP can open these pages.)
 
 Next:
-  1. In Airflow, trigger the DAG "iot_replay_azure" (try {"speed": 100, "max_events": 50000} first).
+  1. In Airflow, trigger the DAG "$DAG" (try {"speed": 100, "max_events": 50000} first).
   2. When it succeeds, run:  ./scripts/azure/finish-setup.sh
   3. Open the "IoT Railway Track Monitoring (Azure)" dashboard in Superset.
 The VM shuts down every day at 23:00 (Egypt time). Start it again with:

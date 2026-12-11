@@ -154,6 +154,24 @@ def build_spark(app_name):
     )
     if not running_on_databricks():
         builder = builder.config("spark.sql.shuffle.partitions", "2")
+        # Spark on a VM (no Databricks): extra jars, Delta Lake and ADLS access.
+        packages = _env("SPARK_PACKAGES")
+        if packages:
+            builder = builder.config("spark.jars.packages", packages)
+        if TABLE_FORMAT == "delta":
+            builder = (
+                builder
+                .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
+                .config(
+                    "spark.sql.catalog.spark_catalog",
+                    "org.apache.spark.sql.delta.catalog.DeltaCatalog",
+                )
+            )
+        account, key = _env("AZURE_STORAGE_ACCOUNT"), _env("AZURE_STORAGE_KEY")
+        if account and key:
+            builder = builder.config(
+                f"spark.hadoop.fs.azure.account.key.{account}.dfs.core.windows.net", key
+            )
     spark = builder.getOrCreate()
     spark.sparkContext.setLogLevel("WARN")
     return spark

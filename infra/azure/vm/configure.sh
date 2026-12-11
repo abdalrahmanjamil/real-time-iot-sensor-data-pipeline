@@ -3,9 +3,12 @@
 # with the VM's managed identity, writes the Compose .env, and starts
 # Airflow + Superset + PostgreSQL. Safe to run again (keeps existing secrets).
 #
-# Arguments: <key-vault-name> <databricks-url> <event-hubs-bootstrap> <git-branch>
+# Arguments: <key-vault-name> <databricks-url or "none"> <event-hubs-bootstrap> <git-branch>
+#            <storage-account>
+# databricks-url "none" means Spark runs on this VM (compose profile vmspark).
 set -euo pipefail
-KEY_VAULT="$1"; DATABRICKS_HOST="$2"; EVENTHUB_BOOTSTRAP="$3"; BRANCH="$4"
+KEY_VAULT="$1"; DATABRICKS_HOST="$2"; EVENTHUB_BOOTSTRAP="$3"; BRANCH="$4"; STORAGE="$5"
+[ "$DATABRICKS_HOST" = "none" ] && DATABRICKS_HOST=""
 APP=/opt/iot/app
 VM_DIR="$APP/infra/azure/vm"
 ENV_FILE="$VM_DIR/.env"
@@ -61,11 +64,17 @@ AIRFLOW_ADMIN_PASSWORD=$(secret airflow-admin-password)
 SUPERSET_ADMIN_PASSWORD=$(secret superset-admin-password)
 AZURE_EVENTHUB_BOOTSTRAP=$EVENTHUB_BOOTSTRAP
 AZURE_EVENTHUB_CONNECTION_STRING=$(secret eventhub-send-connection-string)
+AZURE_EVENTHUB_LISTEN_CONNECTION_STRING=$(secret eventhub-listen-connection-string)
+AZURE_STORAGE_ACCOUNT=$STORAGE
+AZURE_STORAGE_KEY=$(secret storage-account-key)
+SPARK_DELTA_PACKAGES=io.delta:delta-spark_2.13:4.4.1,org.apache.hadoop:hadoop-azure:3.5.0
 DATABRICKS_HOST=$DATABRICKS_HOST
-DATABRICKS_TOKEN=$(secret databricks-token)
+DATABRICKS_TOKEN=$([ -n "$DATABRICKS_HOST" ] && secret databricks-token || true)
+COMPOSE_PROFILES=$([ -z "$DATABRICKS_HOST" ] && echo vmspark || true)
 ENV
 
 cd "$VM_DIR"
+if [ -z "$DATABRICKS_HOST" ]; then export COMPOSE_PROFILES=vmspark; fi
 docker compose --env-file "$ENV_FILE" up -d --build
 docker compose --env-file "$ENV_FILE" ps
 echo "Airflow and Superset are starting (first start takes a few minutes)."

@@ -24,14 +24,17 @@ param databricksAppObjectId string = ''
 @description('Public IP address of your own computer: only it can open Airflow, Superset and SSH on the VM.')
 param clientIpAddress string
 
+@description('true: Azure Databricks runs Spark. false: Spark runs on the VM (for subscriptions where Databricks or its VM sizes are not available).')
+param deployDatabricks bool = false
+
 @description('Admin user name of the Airflow/Superset VM.')
 param vmAdminUsername string = 'azureuser'
 
 @description('SSH public key for the VM admin user.')
 param vmSshPublicKey string
 
-@description('VM size for Airflow + Superset (2 vCPU / 8 GB fits both).')
-param vmSize string = 'Standard_B2ms'
+@description('VM size. Without Databricks it also runs Spark: 4 vCPU / 16 GB.')
+param vmSize string = 'Standard_B4s_v2'
 
 @description('Git repository cloned on the VM.')
 param repoUrl string = 'https://github.com/abdalrahmanjamil/real-time-iot-sensor-data-pipeline.git'
@@ -278,7 +281,7 @@ resource deployerStorageContributor 'Microsoft.Authorization/roleAssignments@202
 // ---------------------------------------------------------------------------
 // Azure Databricks (Premium: needed for secret scopes ACLs and diagnostics)
 // ---------------------------------------------------------------------------
-resource databricks 'Microsoft.Databricks/workspaces@2024-05-01' = {
+resource databricks 'Microsoft.Databricks/workspaces@2024-05-01' = if (deployDatabricks) {
   name: databricksName
   location: location
   tags: tags
@@ -501,7 +504,7 @@ resource eventHubsDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-
   }
 }
 
-resource databricksDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
+resource databricksDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = if (deployDatabricks) {
   scope: databricks
   name: 'to-log-analytics'
   properties: {
@@ -578,7 +581,7 @@ output eventHubsBootstrap string = '${eventHubs.name}.servicebus.windows.net:909
 output keyVaultName string = keyVault.name
 output keyVaultUri string = keyVault.properties.vaultUri
 output keyVaultResourceId string = keyVault.id
-output databricksWorkspaceUrl string = 'https://${databricks.properties.workspaceUrl}'
+output databricksWorkspaceUrl string = deployDatabricks ? 'https://${databricks!.properties.workspaceUrl}' : ''
 output synapseWorkspaceName string = synapse.name
 output synapseServerlessEndpoint string = '${synapse.name}-ondemand.sql.azuresynapse.net'
 output logAnalyticsWorkspaceName string = logAnalytics.name

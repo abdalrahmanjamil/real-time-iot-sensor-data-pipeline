@@ -14,6 +14,20 @@ in the browser. Nothing has to be installed on your computer.
 | Monitoring | Log Analytics, Event Hubs throttling alert, monthly budget e-mails (80 % actual, 100 % forecast) |
 | Data | `Y617_3285050.h5` (14 MB) downloaded by the VM from Zenodo (DOI 10.5281/zenodo.16980643, CC BY 4.0) |
 
+## Compute modes
+
+| `--compute` | Spark runs on | When to use |
+|---|---|---|
+| `vm` (default) | The VM (`Standard_B4s_v2`, 4 vCPU / 16 GB): a `spark-stream` container streams Event Hubs into Delta on ADLS Gen2 live; Airflow DAG `iot_replay_azure_vm` runs the batch steps | Subscriptions where Azure Databricks or its VM sizes are not available, e.g. Azure for Students. Uses 4 vCPU. |
+| `databricks` | Azure Databricks job clusters (DAGs `iot_replay_azure`, `iot_replay_azure_live`) | Subscriptions with Databricks and a 4-vCPU size available in the region |
+
+Example for an Azure for Students subscription where only `spaincentral` has
+usable VM sizes (Databricks is not offered there):
+
+```bash
+bash scripts/azure/deploy.sh -g rg-iot-spain -l spaincentral -e <email> -i <your-ip> -b 40
+```
+
 ## vCPU quota
 
 The default DAG `iot_replay_azure` needs at most **6 vCPU at the same time**:

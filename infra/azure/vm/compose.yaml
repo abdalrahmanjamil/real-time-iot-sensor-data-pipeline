@@ -1,5 +1,6 @@
 # Self-hosted tools on the Azure VM: Airflow (orchestration), Superset
 # (dashboards) and PostgreSQL (their metadata). Started by configure.sh.
+# Profile "vmspark" (no Databricks) adds Spark Structured Streaming on the VM.
 # Ports 8080/8088 are reachable only from the owner's IP (NSG rule).
 name: iot-tools
 
@@ -24,10 +25,17 @@ x-airflow: &airflow
     AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?missing}
     AZURE_EVENTHUB_BOOTSTRAP: ${AZURE_EVENTHUB_BOOTSTRAP:?missing}
     AZURE_EVENTHUB_CONNECTION_STRING: ${AZURE_EVENTHUB_CONNECTION_STRING:?missing}
-    AIRFLOW_CONN_DATABRICKS_DEFAULT: '{"conn_type": "databricks", "host": "${DATABRICKS_HOST}", "password": "${DATABRICKS_TOKEN}"}'
+    AIRFLOW_CONN_DATABRICKS_DEFAULT: '{"conn_type": "databricks", "host": "${DATABRICKS_HOST:-}", "password": "${DATABRICKS_TOKEN:-}"}'
+    # Spark batch jobs on the VM (no-Databricks mode) write Delta to ADLS Gen2.
+    LAKE_ROOT: abfss://lake@${AZURE_STORAGE_ACCOUNT}.dfs.core.windows.net
+    TABLE_FORMAT: delta
+    SPARK_PACKAGES: ${SPARK_DELTA_PACKAGES}
+    AZURE_STORAGE_ACCOUNT: ${AZURE_STORAGE_ACCOUNT}
+    AZURE_STORAGE_KEY: ${AZURE_STORAGE_KEY}
   volumes:
     - ../../../airflow/dags/iot_replay_azure.py:/opt/airflow/dags/iot_replay_azure.py:ro
     - ../../../airflow/dags/iot_replay_azure_live.py:/opt/airflow/dags/iot_replay_azure_live.py:ro
+    - ../../../airflow/dags/iot_replay_azure_vm.py:/opt/airflow/dags/iot_replay_azure_vm.py:ro
     - ../../..:/opt/iot-pipeline:ro
     - /opt/iot/data:/opt/iot-data:ro
     - airflow-logs:/opt/airflow/logs
@@ -80,6 +88,36 @@ services:
     depends_on:
       airflow-init:
         condition: service_completed_successfully
+
+  # Event Hubs -> Spark Structured Streaming -> Delta on ADLS Gen2 (no-Databricks mode).
+  spark-stream:
+    image: apache/spark:4.2.0-scala2.13-java17-python3-ubuntu
+    profiles: ["vmspark"]
+    restart: unless-stopped
+    working_dir: /opt/iot-pipeline
+    environment:
+      LAKE_ROOT: abfss://lake@${AZURE_STORAGE_ACCOUNT}.dfs.core.windows.net
+      CHECKPOINT_ROOT: abfss://lake@${AZURE_STORAGE_ACCOUNT}.dfs.core.windows.net/_checkpoints
+      TABLE_FORMAT: delta
+      AZURE_STORAGE_ACCOUNT: ${AZURE_STORAGE_ACCOUNT}
+      AZURE_STORAGE_KEY: ${AZURE_STORAGE_KEY}
+      KAFKA_BOOTSTRAP_SERVERS: ${AZURE_EVENTHUB_BOOTSTRAP}
+      KAFKA_TOPIC: sensor.raw
+      KAFKA_SECURITY_PROTOCOL: SASL_SSL
+      EVENTHUB_CONNECTION_STRING: ${AZURE_EVENTHUB_LISTEN_CONNECTION_STRING}
+      STREAM_TRIGGER: processing
+      STREAM_TRIGGER_INTERVAL: 5 seconds
+    command:
+      - /opt/spark/bin/spark-submit
+      - --driver-memory
+      - 3g
+      - --conf
+      - spark.jars.ivy=/tmp/.ivy2
+      - --packages
+      - org.apache.spark:spark-sql-kafka-0-10_2.13:4.2.0,${SPARK_DELTA_PACKAGES}
+      - src/streaming/spark_kafka_native_pipeline.py
+    volumes:
+      - ../../..:/opt/iot-pipeline:ro
 
   superset:
     image: iot-superset:azure

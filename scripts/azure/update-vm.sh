@@ -10,5 +10,5 @@ az vm run-command invoke -g "$(get resourceGroup)" -n "$(get vm)" --command-id R
   --scripts @"$PROJECT_ROOT/infra/azure/vm/configure.sh" \
   --parameters "$(get keyVault)" "$(get databricksUrl)" \
     "$(az deployment group show -g "$(get resourceGroup)" -n iot-pipeline --query properties.outputs.eventHubsBootstrap.value -o tsv)" \
-    "$(get branch)" \
+    "$(get branch)" "$(get storageAccount)" \
   --query "value[0].message" -o tsv | tail -n 20
