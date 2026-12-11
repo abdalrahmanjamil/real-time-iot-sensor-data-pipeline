@@ -1,0 +1,20 @@
+x-iot-superset: &iot-superset
+  image: iot-superset:latest-dev
+  build:
+    context: ../infra/superset
+    dockerfile: Dockerfile
+  volumes:
+    - type: bind
+      source: "${IOT_PROJECT_ROOT:?Set IOT_PROJECT_ROOT in airflow/.env}/data"
+      target: /app/iot-data
+      read_only: true
+
+services:
+  superset:
+    <<: *iot-superset
+  superset-init:
+    <<: *iot-superset
+  superset-worker:
+    <<: *iot-superset
+  superset-worker-beat:
+    <<: *iot-superset

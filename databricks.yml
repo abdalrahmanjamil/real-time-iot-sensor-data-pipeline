@@ -1,0 +1,282 @@
+# Databricks Asset Bundle: deploys the project code and the jobs to Azure Databricks.
+# scripts/azure/deploy.sh runs `databricks bundle deploy` for you.
+#
+# iot-catch-up-and-batch   default, one 4-vCPU single-node cluster (fits student quotas)
+# iot-streaming-lakehouse  live mode: continuous streaming during the replay
+# iot-replay-batch         live mode: batch steps (runs next to the streaming job)
+#
+# Driver + workers: set num_workers >= 1 and remove the singleNode spark_conf
+# entries and the ResourceClass tag from a cluster.
+
+bundle:
+  name: iot-sensor-pipeline
+sync:
+  include:
+  - src/**/*.py
+  exclude:
+  - data/**
+  - checkpoints/**
+  - superset/**
+  - airflow/**
+  - '**/__pycache__/**'
+variables:
+  storage_account:
+    description: ADLS Gen2 account that holds the Delta tables.
+  eventhub_bootstrap:
+    description: Event Hubs Kafka endpoint, <namespace>.servicebus.windows.net:9093
+  secret_scope:
+    description: Databricks secret scope backed by Azure Key Vault.
+    default: iot-kv
+  spark_version:
+    description: Databricks Runtime (check with `databricks clusters spark-versions`).
+    default: 17.3.x-scala2.13
+  node_type:
+    description: VM size for the single-node job clusters (4 vCPU).
+    default: Standard_D4ds_v5
+targets:
+  azure:
+    default: true
+    workspace:
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}
+resources:
+  jobs:
+    iot_catch_up_and_batch:
+      name: iot-catch-up-and-batch
+      description: 'Default (student quota): one 4-vCPU cluster. Processes everything waiting in Event Hubs (availableNow),
+        then completeness, KPIs, anomalies, metrics, DQ gate, compaction.'
+      max_concurrent_runs: 1
+      tags: &id001
+        project: real-time-iot-sensor-data-pipeline
+      parameters: &id002
+      - name: replay_id
+        default: ''
+      - name: expected_events
+        default: '0'
+      - name: max_quarantine_rate
+        default: '0.01'
+      job_clusters:
+      - job_cluster_key: cluster
+        new_cluster:
+          spark_version: ${var.spark_version}
+          node_type_id: ${var.node_type}
+          num_workers: 0
+          data_security_mode: SINGLE_USER
+          single_user_name: ${workspace.current_user.userName}
+          spark_conf:
+            spark.databricks.cluster.profile: singleNode
+            spark.master: local[*]
+            spark.sql.session.timeZone: UTC
+            fs.azure.account.key.${var.storage_account}.dfs.core.windows.net: '{{secrets/${var.secret_scope}/storage-account-key}}'
+          custom_tags:
+            ResourceClass: SingleNode
+            project: real-time-iot-sensor-data-pipeline
+          spark_env_vars:
+            LAKE_ROOT: abfss://lake@${var.storage_account}.dfs.core.windows.net
+            CHECKPOINT_ROOT: abfss://lake@${var.storage_account}.dfs.core.windows.net/_checkpoints
+            TABLE_FORMAT: delta
+            KAFKA_BOOTSTRAP_SERVERS: ${var.eventhub_bootstrap}
+            KAFKA_TOPIC: sensor.raw
+            KAFKA_SECURITY_PROTOCOL: SASL_SSL
+            KAFKA_CONSUMER_GROUP: spark-lakehouse
+            SECRET_SCOPE: ${var.secret_scope}
+            EVENTHUB_SECRET_KEY: eventhub-listen-connection-string
+            STREAM_TRIGGER: available_now
+            STREAM_TRIGGER_INTERVAL: 5 seconds
+      tasks:
+      - task_key: stream_catch_up
+        job_cluster_key: cluster
+        spark_python_task:
+          python_file: src/streaming/spark_kafka_native_pipeline.py
+      - task_key: wait_for_replay
+        job_cluster_key: cluster
+        spark_python_task:
+          python_file: src/batch/wait_for_replay.py
+          parameters:
+          - --replay-id
+          - '{{job.parameters.replay_id}}'
+          - --expected-events
+          - '{{job.parameters.expected_events}}'
+          - --timeout-seconds
+          - '600'
+          - --poll-seconds
+          - '30'
+        depends_on:
+        - task_key: stream_catch_up
+      - task_key: windowed_kpis
+        job_cluster_key: cluster
+        spark_python_task:
+          python_file: src/batch/build_gold_windowed_kpis.py
+          parameters:
+          - --replay-id
+          - '{{job.parameters.replay_id}}'
+        depends_on:
+        - task_key: wait_for_replay
+      - task_key: anomaly_candidates
+        job_cluster_key: cluster
+        spark_python_task:
+          python_file: src/batch/build_anomaly_candidates.py
+          parameters:
+          - --replay-id
+          - '{{job.parameters.replay_id}}'
+        depends_on:
+        - task_key: windowed_kpis
+      - task_key: replay_metrics
+        job_cluster_key: cluster
+        spark_python_task:
+          python_file: src/batch/build_replay_metrics.py
+          parameters:
+          - --replay-id
+          - '{{job.parameters.replay_id}}'
+          - --expected-events
+          - '{{job.parameters.expected_events}}'
+        depends_on:
+        - task_key: anomaly_candidates
+      - task_key: dq_gate
+        job_cluster_key: cluster
+        spark_python_task:
+          python_file: src/batch/dq_gate.py
+          parameters:
+          - --replay-id
+          - '{{job.parameters.replay_id}}'
+          - --max-quarantine-rate
+          - '{{job.parameters.max_quarantine_rate}}'
+        depends_on:
+        - task_key: replay_metrics
+      - task_key: compact_tables
+        job_cluster_key: cluster
+        spark_python_task:
+          python_file: src/batch/compact_tables.py
+        depends_on:
+        - task_key: dq_gate
+    iot_streaming:
+      name: iot-streaming-lakehouse
+      description: 'Live mode: continuous Event Hubs -> Spark Structured Streaming -> Delta (runs during the replay).'
+      max_concurrent_runs: 1
+      tags: *id001
+      job_clusters:
+      - job_cluster_key: stream_cluster
+        new_cluster:
+          spark_version: ${var.spark_version}
+          node_type_id: ${var.node_type}
+          num_workers: 0
+          data_security_mode: SINGLE_USER
+          single_user_name: ${workspace.current_user.userName}
+          spark_conf:
+            spark.databricks.cluster.profile: singleNode
+            spark.master: local[*]
+            spark.sql.session.timeZone: UTC
+            fs.azure.account.key.${var.storage_account}.dfs.core.windows.net: '{{secrets/${var.secret_scope}/storage-account-key}}'
+          custom_tags:
+            ResourceClass: SingleNode
+            project: real-time-iot-sensor-data-pipeline
+          spark_env_vars:
+            LAKE_ROOT: abfss://lake@${var.storage_account}.dfs.core.windows.net
+            CHECKPOINT_ROOT: abfss://lake@${var.storage_account}.dfs.core.windows.net/_checkpoints
+            TABLE_FORMAT: delta
+            KAFKA_BOOTSTRAP_SERVERS: ${var.eventhub_bootstrap}
+            KAFKA_TOPIC: sensor.raw
+            KAFKA_SECURITY_PROTOCOL: SASL_SSL
+            KAFKA_CONSUMER_GROUP: spark-lakehouse
+            SECRET_SCOPE: ${var.secret_scope}
+            EVENTHUB_SECRET_KEY: eventhub-listen-connection-string
+            STREAM_TRIGGER: processing
+            STREAM_TRIGGER_INTERVAL: 5 seconds
+      tasks:
+      - task_key: stream
+        job_cluster_key: stream_cluster
+        spark_python_task:
+          python_file: src/streaming/spark_kafka_native_pipeline.py
+    iot_replay_batch:
+      name: iot-replay-batch
+      description: 'Live mode: batch steps run while the streaming job is still running (needs 8+ vCPU quota).'
+      max_concurrent_runs: 1
+      tags: *id001
+      parameters: *id002
+      job_clusters:
+      - job_cluster_key: batch_cluster
+        new_cluster:
+          spark_version: ${var.spark_version}
+          node_type_id: ${var.node_type}
+          num_workers: 0
+          data_security_mode: SINGLE_USER
+          single_user_name: ${workspace.current_user.userName}
+          spark_conf:
+            spark.databricks.cluster.profile: singleNode
+            spark.master: local[*]
+            spark.sql.session.timeZone: UTC
+            fs.azure.account.key.${var.storage_account}.dfs.core.windows.net: '{{secrets/${var.secret_scope}/storage-account-key}}'
+          custom_tags:
+            ResourceClass: SingleNode
+            project: real-time-iot-sensor-data-pipeline
+          spark_env_vars:
+            LAKE_ROOT: abfss://lake@${var.storage_account}.dfs.core.windows.net
+            CHECKPOINT_ROOT: abfss://lake@${var.storage_account}.dfs.core.windows.net/_checkpoints
+            TABLE_FORMAT: delta
+            KAFKA_BOOTSTRAP_SERVERS: ${var.eventhub_bootstrap}
+            KAFKA_TOPIC: sensor.raw
+            KAFKA_SECURITY_PROTOCOL: SASL_SSL
+            KAFKA_CONSUMER_GROUP: spark-lakehouse
+            SECRET_SCOPE: ${var.secret_scope}
+            EVENTHUB_SECRET_KEY: eventhub-listen-connection-string
+            STREAM_TRIGGER: processing
+            STREAM_TRIGGER_INTERVAL: 5 seconds
+      tasks:
+      - task_key: wait_for_replay
+        job_cluster_key: batch_cluster
+        spark_python_task:
+          python_file: src/batch/wait_for_replay.py
+          parameters:
+          - --replay-id
+          - '{{job.parameters.replay_id}}'
+          - --expected-events
+          - '{{job.parameters.expected_events}}'
+          - --timeout-seconds
+          - '3600'
+          - --poll-seconds
+          - '30'
+      - task_key: windowed_kpis
+        job_cluster_key: batch_cluster
+        spark_python_task:
+          python_file: src/batch/build_gold_windowed_kpis.py
+          parameters:
+          - --replay-id
+          - '{{job.parameters.replay_id}}'
+        depends_on:
+        - task_key: wait_for_replay
+      - task_key: anomaly_candidates
+        job_cluster_key: batch_cluster
+        spark_python_task:
+          python_file: src/batch/build_anomaly_candidates.py
+          parameters:
+          - --replay-id
+          - '{{job.parameters.replay_id}}'
+        depends_on:
+        - task_key: windowed_kpis
+      - task_key: replay_metrics
+        job_cluster_key: batch_cluster
+        spark_python_task:
+          python_file: src/batch/build_replay_metrics.py
+          parameters:
+          - --replay-id
+          - '{{job.parameters.replay_id}}'
+          - --expected-events
+          - '{{job.parameters.expected_events}}'
+        depends_on:
+        - task_key: anomaly_candidates
+      - task_key: dq_gate
+        job_cluster_key: batch_cluster
+        spark_python_task:
+          python_file: src/batch/dq_gate.py
+          parameters:
+          - --replay-id
+          - '{{job.parameters.replay_id}}'
+          - --max-quarantine-rate
+          - '{{job.parameters.max_quarantine_rate}}'
+        depends_on:
+        - task_key: replay_metrics
+      - task_key: compact_tables
+        job_cluster_key: batch_cluster
+        spark_python_task:
+          python_file: src/batch/compact_tables.py
+        depends_on:
+        - task_key: dq_gate

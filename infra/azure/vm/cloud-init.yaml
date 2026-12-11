@@ -1,0 +1,18 @@
+#cloud-config
+# Prepares the Airflow + Superset VM. Secrets are not in this file: configure.sh
+# reads them from Key Vault with the VM's managed identity.
+package_update: true
+packages:
+  - docker.io
+  - docker-compose-v2
+  - git
+  - jq
+  - curl
+runcmd:
+  - systemctl enable --now docker
+  - usermod -aG docker __ADMIN_USER__
+  - mkdir -p /opt/iot/data/OnboardEU
+  - git clone --branch __REPO_BRANCH__ __REPO_URL__ /opt/iot/app
+  # OnboardEU journey Y617_3285050 (14 MB), Zenodo DOI 10.5281/zenodo.16980643, CC BY 4.0
+  - curl -fL --retry 5 -o /opt/iot/data/OnboardEU/Y617_3285050.h5 "https://zenodo.org/records/16980643/files/Y617_3285050.h5?download=1"
+  - chmod -R a+rX /opt/iot/data
