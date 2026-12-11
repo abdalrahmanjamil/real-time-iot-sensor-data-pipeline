@@ -3,13 +3,11 @@ FROM apache/airflow:3.4.0
 ARG AIRFLOW_VERSION=3.4.0
 COPY requirements.txt /tmp/requirements.txt
 
-USER root
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends openjdk-17-jre-headless \
-    && apt-get clean \
-    && rm -rf /var/lib/apt/lists/*
-
-ENV JAVA_HOME=/usr/lib/jvm/default-java
+# Java for PySpark. Copied from the official Temurin image: the Airflow base
+# image is Debian 13, whose apt repositories no longer ship OpenJDK 17.
+COPY --from=eclipse-temurin:17-jre /opt/java/openjdk /opt/java/openjdk
+ENV JAVA_HOME=/opt/java/openjdk
+ENV PATH="/opt/java/openjdk/bin:${PATH}"
 
 USER airflow
 RUN pip install --no-cache-dir "apache-airflow==${AIRFLOW_VERSION}" \
