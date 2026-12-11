@@ -84,6 +84,14 @@ if [ -n "$EXISTING_KV" ]; then
 fi
 SYNAPSE_PASSWORD=${SYNAPSE_PASSWORD:-$(random_password)}
 
+# Automatic VM shutdown (DevTestLab schedules) is not offered in every region.
+AUTO_SHUTDOWN=false
+if az provider show -n Microsoft.DevTestLab \
+    --query "resourceTypes[?resourceType=='schedules'].locations[]" -o tsv \
+    | tr -d ' ' | tr '[:upper:]' '[:lower:]' | grep -qx "$LOCATION"; then
+  AUTO_SHUTDOWN=true
+fi
+
 step "Resource group $RG ($LOCATION)"
 az group create -n "$RG" -l "$LOCATION" --tags project=real-time-iot-sensor-data-pipeline -o none
 
@@ -100,6 +108,7 @@ PARAMS=(
   repoBranch="$BRANCH"
   vmSize="$VM_SIZE"
   deployDatabricks="$DEPLOY_DATABRICKS"
+  enableAutoShutdown="$AUTO_SHUTDOWN"
 )
 
 step "Validating the Bicep template"
@@ -210,6 +219,10 @@ Next:
   1. In Airflow, trigger the DAG "$DAG" (try {"speed": 100, "max_events": 50000} first).
   2. When it succeeds, run:  ./scripts/azure/finish-setup.sh
   3. Open the "IoT Railway Track Monitoring (Azure)" dashboard in Superset.
-The VM shuts down every day at 23:00 (Egypt time). Start it again with:
-  az vm start -g $RG -n $VM
 DONE
+if [ "$AUTO_SHUTDOWN" = true ]; then
+  echo "The VM shuts down every day at 23:00 (Egypt time). Start it again with: az vm start -g $RG -n $VM"
+else
+  echo "Automatic shutdown is not available in $LOCATION. Stop the VM yourself when you finish:"
+  echo "  az vm deallocate -g $RG -n $VM      (start again: az vm start -g $RG -n $VM)"
+fi

@@ -42,6 +42,9 @@ param repoUrl string = 'https://github.com/abdalrahmanjamil/real-time-iot-sensor
 @description('Git branch cloned on the VM.')
 param repoBranch string = 'main'
 
+@description('Daily automatic VM shutdown (not offered in every region).')
+param enableAutoShutdown bool = true
+
 @description('Daily automatic VM shutdown time (HHmm) to save credit.')
 param vmAutoShutdownTime string = '2300'
 
@@ -466,7 +469,7 @@ resource vm 'Microsoft.Compute/virtualMachines@2024-07-01' = {
   }
 }
 
-resource vmAutoShutdown 'Microsoft.DevTestLab/schedules@2018-09-15' = {
+resource vmAutoShutdown 'Microsoft.DevTestLab/schedules@2018-09-15' = if (enableAutoShutdown) {
   name: 'shutdown-computevm-${vmName}'
   location: location
   tags: tags
