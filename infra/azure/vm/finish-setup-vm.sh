@@ -3,9 +3,10 @@
 # creates the Synapse database, views and read-only login, imports the Azure
 # Superset dashboard and points it at Synapse.
 #
-# Arguments: <key-vault-name> <synapse-serverless-endpoint> <storage-account>
+# Arguments: <key-vault-name> <synapse-serverless-endpoint> <storage-account> [views-only]
 set -euo pipefail
-KEY_VAULT="$1"; SYNAPSE="$2"; STORAGE="$3"
+KEY_VAULT="$1"; SYNAPSE="$2"; STORAGE="$3"; MODE="${4:-all}"
+git -C /opt/iot/app pull --quiet || true
 VM_DIR=/opt/iot/app/infra/azure/vm
 
 token=$(curl -sf -H Metadata:true \
@@ -34,6 +35,11 @@ run_in_superset python /app/iot/synapse/apply_sql.py --server "$SYNAPSE" --datab
   --user sqladminuser --password-env SYNAPSE_ADMIN_PASSWORD \
   --file /app/iot/synapse/02_views.sql \
   --var "STORAGE_ACCOUNT=$STORAGE" --var "MASTER_KEY_PASSWORD=$MASTER_KEY_PASSWORD"
+
+if [ "$MODE" = "views-only" ]; then
+  echo "Synapse views updated."
+  exit 0
+fi
 
 ENCODED=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$READER_PASSWORD")
 run_in_superset superset import-dashboards \

@@ -27,15 +27,20 @@ CREATE OR ALTER VIEW dbo.gold_replay_metrics AS
 SELECT * FROM OPENROWSET(BULK 'gold/replay_metrics/', DATA_SOURCE = 'iot_lake', FORMAT = 'DELTA') AS r;
 GO
 -- Rows per second and processing lag per minute (operational view).
+-- Serverless SQL rejects DATEDIFF_BIG and integer-to-date conversions in
+-- distributed mode, so minutes are computed from an explicit datetime2 anchor.
 CREATE OR ALTER VIEW dbo.ingest_lag_per_minute AS
 SELECT
     replay_id,
-    DATEADD(MINUTE, DATEDIFF(MINUTE, 0, processed_at_utc), 0) AS minute_utc,
+    DATEADD(MINUTE, DATEDIFF(MINUTE, CAST('2000-01-01' AS datetime2), processed_at_utc),
+            CAST('2000-01-01' AS datetime2)) AS minute_utc,
     COUNT_BIG(*) / 60.0 AS rows_per_second,
-    AVG(DATEDIFF_BIG(MILLISECOND, kafka_timestamp, processed_at_utc)) / 1000.0 AS avg_lag_s,
-    MAX(DATEDIFF_BIG(MILLISECOND, kafka_timestamp, processed_at_utc)) / 1000.0 AS max_lag_s
+    AVG(CAST(DATEDIFF(MILLISECOND, kafka_timestamp, processed_at_utc) AS float)) / 1000.0 AS avg_lag_s,
+    MAX(CAST(DATEDIFF(MILLISECOND, kafka_timestamp, processed_at_utc) AS float)) / 1000.0 AS max_lag_s
 FROM OPENROWSET(BULK 'silver/sensor_events/', DATA_SOURCE = 'iot_lake', FORMAT = 'DELTA') AS r
-GROUP BY replay_id, DATEADD(MINUTE, DATEDIFF(MINUTE, 0, processed_at_utc), 0);
+GROUP BY replay_id,
+    DATEADD(MINUTE, DATEDIFF(MINUTE, CAST('2000-01-01' AS datetime2), processed_at_utc),
+            CAST('2000-01-01' AS datetime2));
 GO
 
 -- Read-only login used by Superset.
