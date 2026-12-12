@@ -132,7 +132,9 @@ def kafka_source_options(spark=None):
                 "kafka.sasl.jaas.config": jaas,
                 "kafka.request.timeout.ms": "60000",
                 "kafka.session.timeout.ms": "30000",
-                "kafka.group.id": KAFKA_CONSUMER_GROUP,
+                # One generated group id per query (several queries sharing a
+                # group id keep kicking each other out of the group).
+                "groupIdPrefix": KAFKA_CONSUMER_GROUP,
             }
         )
     return options
