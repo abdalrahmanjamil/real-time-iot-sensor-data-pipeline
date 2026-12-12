@@ -119,6 +119,18 @@ The test runs the real streaming and batch code on synthetic events (Java 17+ re
 
 See [docs/evaluation.md](docs/evaluation.md) for how events per second, end-to-end p95 latency, quarantine rate and cost per replay-hour are measured at 1x, 10x and 100x.
 
+Results of the Azure deployment (details in [docs/evaluation-results.md](docs/evaluation-results.md)):
+
+| Replay speed | Events | Quarantine rate | Completeness | Events / second | End-to-end p95 |
+|---|---:|---:|---:|---:|---:|
+| 1x | 20,000 | 0 % | 100 % | 2,452 | 29.3 s |
+| 10x | 50,000 | 0 % | 100 % | 2,175 to 2,184 | 124 to 167 s |
+| 100x | 50,000 | 0 % | 100 % | 2,231 | 116.9 s |
+
+Data quality held at every speed. Throughput levels off at about 2,200 events/s on one 4-vCPU VM with Event Hubs Standard, and latency grows once events queue.
+
+![Superset dashboard: vibration RMS, speed and peak acceleration per second](docs/images/dashboard-kpis.png)
+
 ## Dashboard export
 
 The archive contains the IoT dashboard, its seven charts (vibration RMS, speed, peak acceleration, replay quality and throughput, accepted vs quarantined, rows per second and lag, anomaly candidate segments), four DuckDB datasets, and the database definition. Anomaly candidates are exploratory indicators, not certified defect alerts. Superset's users and metadata database are local to each installation and are not part of the archive. The project mounts generated data read-only into Superset at `/app/iot-data`.
