@@ -1,5 +1,7 @@
 # Evaluation plan
 
+Measured results of the Azure deployment: [evaluation-results.md](evaluation-results.md).
+
 Measured after real replay runs, at 1x, 10x and 100x.
 
 | Metric | Where it comes from |
